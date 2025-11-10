@@ -4,9 +4,9 @@ public partial class FrmMain : Form
 {
     #region Variable
 
-    private static readonly List<string> ReturnedPaths = [];
-    private static bool _up2date;
+    private static bool _showUp2Date;
     private static bool _saved;
+    private static int _processedCount, _totalCount;
 
     #endregion Variable
 
@@ -45,7 +45,7 @@ public partial class FrmMain : Form
 
         if (result == DialogResult.Yes)
         {
-            _up2date = true;
+            _showUp2Date = true;
         }
 
         backgroundWorker1.RunWorkerAsync();
@@ -81,7 +81,7 @@ public partial class FrmMain : Form
     {
         var sw = new Stopwatch();
         sw.Start();
-        ProcessRepositories();
+        ProcessAllRepositories();
         sw.Stop();
 
         WriteOutput("================= Done =================", LogsType.System);
@@ -92,105 +92,80 @@ public partial class FrmMain : Form
         SetControlsEnabled(true);
     }
 
-    private void ProcessRepositories()
+    private void ProcessAllRepositories()
     {
-        var listPath = GetRepositoryPaths();
-        var min = 0;
-        var max = 0;
-        max += listPath.Sum(t => t.Count);
+        var repoGroups = GetAllRepositoryGroups();
+        _totalCount = repoGroups.Sum(g => g.Repositories.Count);
 
-        var header = false;
-        foreach (var paths in listPath)
+        foreach (var group in repoGroups)
         {
-            if (paths is { Count: <= 0 }) continue;
-            var headerPath = GetRepositoryHeader(paths[0]);
-
-            if (_up2date)
+            var headerShown = false;
+            if (_showUp2Date)
             {
-                WriteOutput("================= " + headerPath + " =================", LogsType.Directory);
-                header = true;
+                WriteOutput($"================= {group.RootPath} =================", LogsType.Directory);
+                headerShown = true;
             }
-            foreach (var path in paths)
+
+            foreach (var repoPath in group.Repositories)
             {
                 try
                 {
-                    min++;
-                    Invoke(new MethodInvoker(delegate
-                    {
-                        Text = $"In process {min}/{max}";
-                    }));
+                    UpdateProgressTitle();
 
-                    var result = PullRepository(path);
+                    var result = PullRepository(repoPath);
                     if (result == null)
                     {
-                        Debug.WriteLine("Can't Pull");
+                        Debug.WriteLine($"[Error] Failed to pull repository: {repoPath}. The repository could not be loaded or an exception occurred during pull operation.");
                         continue;
                     }
 
                     var remote = result.Repository.Network.Remotes.FirstOrDefault();
                     var remoteUrl = remote?.Url.Replace(".git", "");
-                    if (result.MergeResult.Status == MergeStatus.FastForward)
+                    if (result.MergeResult.Status == MergeStatus.FastForward || (result.MergeResult.Status != MergeStatus.UpToDate || _showUp2Date))
                     {
-                        if (!header)
+                        if (!headerShown)
                         {
-                            WriteOutput("================= " + headerPath + " =================", LogsType.Directory);
-                            header = true;
+                            WriteOutput($"================= {group.RootPath} =================", LogsType.Directory);
+                            headerShown = true;
                         }
+                        WriteOutput(repoPath, LogsType.Path);
+                        if (!string.IsNullOrEmpty(remoteUrl))
+                            WriteOutput(remoteUrl, LogsType.Url);
 
-                        WriteOutput(path, LogsType.Path);
-                        if (remoteUrl != null)
-                            WriteOutput(remoteUrl, LogsType.Url);
-                        WriteOutput(result.MergeResult.Status.ToString(), LogsType.Status);
-                        WriteOutput(result.MergeResult.Commit.ToString(), LogsType.Commit);
-                        WriteOutput("", LogsType.Empty);
-                    }
-                    else if (result.MergeResult.Status == MergeStatus.UpToDate && !_up2date)
-                    {
-                        Debug.WriteLine(path);
-                        Debug.WriteLine(result.MergeResult.Status);
-                    }
-                    else
-                    {
-                        if (!header)
-                        {
-                            WriteOutput("================= " + headerPath + " =================", LogsType.Directory);
-                            header = true;
-                        }
-                        WriteOutput(path, LogsType.Path);
-                        if (remoteUrl != null)
-                            WriteOutput(remoteUrl, LogsType.Url);
                         WriteOutput(result.MergeResult.Status.ToString(), LogsType.Status);
                         if (result.MergeResult.Commit != null)
                             WriteOutput(result.MergeResult.Commit.ToString(), LogsType.Commit);
                         WriteOutput("", LogsType.Empty);
                     }
+                    else
+                    {
+                        Debug.WriteLine(repoPath);
+                        Debug.WriteLine(result.MergeResult.Status);
+                    }
                 }
                 catch (Exception ex)
                 {
-                    WriteOutput($"Error at {path} - In Process {min}", LogsType.Error);
+                    WriteOutput($"Error at {repoPath} - In Process {_processedCount}", LogsType.Error);
                     WriteOutput(ex.Message, LogsType.Error);
                     WriteOutput("", LogsType.Error);
                 }
             }
-
-            header = false;
         }
 
         SaveLogs();
     }
 
-    private static Result? PullRepository(string path)
+    private static Result? PullRepository(string repositoryPath)
     {
         try
         {
-            var repo = new Repository(path);
+            var repo = new Repository(repositoryPath);
             foreach (var submodule in repo.Submodules)
             {
                 var subRepoPath = Path.Combine(repo.Info.WorkingDirectory, submodule.Path);
-
                 using var subRepo = new Repository(subRepoPath);
-                var allBranch = subRepo.Branches.ToList();
-                if (allBranch is { Count: > 0 })
+                var allBranches = subRepo.Branches.ToList();
+                if (allBranches.Count > 0)
                 {
                     var remoteBranch = subRepo.Branches.FirstOrDefault(u => u.IsCurrentRepositoryHead);
                     if (remoteBranch != null)
@@ -211,37 +186,49 @@ public partial class FrmMain : Form
 
     #region Directory Helper
 
-    private static List<List<string>> GetRepositoryPaths()
+    public record RepositoryGroup(string RootPath, List<string> Repositories)
     {
-        return [.. from t in Program.PathSetting.PathInfo
-            where Directory.Exists(t.Path)
-            select GetSubDirectories(t.Path, t.Depth, true)];
+        public void Add(string repo)
+        {
+            Repositories.Add(repo);
+        }
+
+        public void AddRange(IEnumerable<string> repos)
+        {
+            Repositories.AddRange(repos);
+        }
     }
 
-    private static List<string> GetSubDirectories(string root, int depth, bool except)
+    private static List<RepositoryGroup> GetAllRepositoryGroups()
     {
-        var folders = new List<string>();
-        foreach (var directory in Directory.EnumerateDirectories(root))
+        var groups = new List<RepositoryGroup>();
+        foreach (var pathInfo in Program.PathSetting.PathInfo)
         {
-            if (except) // always true
-            {
-                if (IsIgnoredDirectory(directory))
-                {
-                    continue;
-                }
-            }
+            if (!Directory.Exists(pathInfo.Path)) continue;
+            groups.Add(CollectRepositories(pathInfo.Path, pathInfo.Depth));
+        }
+        return groups;
+    }
+
+    private static RepositoryGroup CollectRepositories(string rootPath, int depth)
+    {
+        var group = new RepositoryGroup(rootPath, []);
+        foreach (var directory in Directory.EnumerateDirectories(rootPath))
+        {
+            if (IsIgnoredDirectory(directory))
+                continue;
 
             if (IsGitRepository(directory))
-                folders.Add(directory);
+                group.Add(directory);
 
             if (depth > 0)
             {
-                var result = GetSubDirectories(directory, depth - 1, except);
-                folders.AddRange(result);
+                var subGroups = CollectRepositories(directory, depth - 1);
+                group.AddRange(subGroups.Repositories);
             }
         }
 
-        return folders;
+        return group;
     }
 
     private static bool IsIgnoredDirectory(string directory)
@@ -267,27 +254,12 @@ public partial class FrmMain : Form
                     break;
             }
         }
-
         return false;
     }
 
     private static bool IsGitRepository(string directory)
     {
-        return Directory.Exists(directory + "/.git");
-    }
-
-    private static string? GetRepositoryHeader(string? directory)
-    {
-        if (string.IsNullOrWhiteSpace(directory)) return null;
-        foreach (var path in Program.PathSetting.PathInfo)
-        {
-            if (directory.Contains(path.Path) && !ReturnedPaths.Contains(path.Path))
-            {
-                ReturnedPaths.Add(path.Path);
-                return path.Path;
-            }
-        }
-        return null;
+        return Directory.Exists(Path.Combine(directory, ".git"));
     }
 
     #endregion Directory Helper
@@ -313,9 +285,9 @@ public partial class FrmMain : Form
             ? $"{span.Seconds:0} second{(span.Seconds == 1 ? string.Empty : "s")}"
             : string.Empty;
 
-        var ms = span.Duration().Milliseconds > 0
-            ? $"{span.Milliseconds:0} ms{(span.Milliseconds == 1 ? string.Empty : "ms")}"
-            : string.Empty;
+        //var ms = span.Duration().Milliseconds > 0
+        //    ? $"{span.Milliseconds:0} ms{(span.Milliseconds == 1 ? string.Empty : "ms")}"
+        //    : string.Empty;
 
         var formatted = day + hours + min + sec;
 
@@ -332,6 +304,15 @@ public partial class FrmMain : Form
         {
             btnRun.Enabled = enable;
             settingsToolStripMenuItem.Enabled = enable;
+        }));
+    }
+
+    private void UpdateProgressTitle()
+    {
+        _processedCount++;
+        Invoke(new MethodInvoker(() =>
+        {
+            Text = $@"In process {_processedCount}/{_totalCount}";
         }));
     }
 
