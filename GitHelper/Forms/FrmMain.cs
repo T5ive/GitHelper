@@ -39,7 +39,7 @@ public partial class FrmMain : Form
 
     private void btnRun_Click(object sender, EventArgs e)
     {
-        EnableForm(false);
+        SetControlsEnabled(false);
         var result = MessageBox.Show(@"Press Yes for show UpToDate", Text, MessageBoxButtons.YesNo,
             MessageBoxIcon.Information);
 
@@ -81,7 +81,7 @@ public partial class FrmMain : Form
     {
         var sw = new Stopwatch();
         sw.Start();
-        PullThemAll();
+        ProcessRepositories();
         sw.Stop();
 
         WriteOutput("================= Done =================", LogsType.System);
@@ -89,12 +89,12 @@ public partial class FrmMain : Form
         WriteOutput("========================================", LogsType.System);
 
         backgroundWorker1.CancelAsync();
-        EnableForm(true);
+        SetControlsEnabled(true);
     }
 
-    private void PullThemAll()
+    private void ProcessRepositories()
     {
-        var listPath = GetPath();
+        var listPath = GetRepositoryPaths();
         var min = 0;
         var max = 0;
         max += listPath.Sum(t => t.Count);
@@ -103,7 +103,7 @@ public partial class FrmMain : Form
         foreach (var paths in listPath)
         {
             if (paths is { Count: <= 0 }) continue;
-            var headerPath = GetHeader(paths[0]);
+            var headerPath = GetRepositoryHeader(paths[0]);
 
             if (_up2date)
             {
@@ -120,7 +120,7 @@ public partial class FrmMain : Form
                         Text = $"In process {min}/{max}";
                     }));
 
-                    var result = GitPull(path);
+                    var result = PullRepository(path);
                     if (result == null)
                     {
                         Debug.WriteLine("Can't Pull");
@@ -179,7 +179,7 @@ public partial class FrmMain : Form
         SaveLogs();
     }
 
-    private static Result? GitPull(string path)
+    private static Result? PullRepository(string path)
     {
         try
         {
@@ -211,32 +211,32 @@ public partial class FrmMain : Form
 
     #region Directory Helper
 
-    private static List<List<string>> GetPath()
+    private static List<List<string>> GetRepositoryPaths()
     {
         return [.. from t in Program.PathSetting.PathInfo
             where Directory.Exists(t.Path)
-            select GetDirectory(t.Path, t.Depth, true)];
+            select GetSubDirectories(t.Path, t.Depth, true)];
     }
 
-    private static List<string> GetDirectory(string root, int depth, bool except)
+    private static List<string> GetSubDirectories(string root, int depth, bool except)
     {
         var folders = new List<string>();
         foreach (var directory in Directory.EnumerateDirectories(root))
         {
             if (except) // always true
             {
-                if (IsExcept(directory))
+                if (IsIgnoredDirectory(directory))
                 {
                     continue;
                 }
             }
 
-            if (IsGit(directory))
+            if (IsGitRepository(directory))
                 folders.Add(directory);
 
             if (depth > 0)
             {
-                var result = GetDirectory(directory, depth - 1, except);
+                var result = GetSubDirectories(directory, depth - 1, except);
                 folders.AddRange(result);
             }
         }
@@ -244,7 +244,7 @@ public partial class FrmMain : Form
         return folders;
     }
 
-    private static bool IsExcept(string directory)
+    private static bool IsIgnoredDirectory(string directory)
     {
         foreach (var ignore in Program.PathSetting.IgnoreList)
         {
@@ -271,12 +271,12 @@ public partial class FrmMain : Form
         return false;
     }
 
-    private static bool IsGit(string directory)
+    private static bool IsGitRepository(string directory)
     {
         return Directory.Exists(directory + "/.git");
     }
 
-    private static string? GetHeader(string? directory)
+    private static string? GetRepositoryHeader(string? directory)
     {
         if (string.IsNullOrWhiteSpace(directory)) return null;
         foreach (var path in Program.PathSetting.PathInfo)
@@ -326,7 +326,7 @@ public partial class FrmMain : Form
         return formatted;
     }
 
-    private void EnableForm(bool enable)
+    private void SetControlsEnabled(bool enable)
     {
         Invoke(new MethodInvoker(delegate
         {
